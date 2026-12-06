@@ -33,6 +33,47 @@ function broadcast(code) {
   for (const client of room.clients) send(client, payload);
 }
 function error(ws, message) { send(ws, { type: 'error', message }); }
+function addRoomHistory(data, text) {
+  data.history.push({ text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+}
+function startAuctionClock(code) {
+  const state = rooms.get(code);
+  if (!state) return;
+  clearTimeout(state.timer);
+  const data = state.data;
+  const player = data.players[data.active];
+  if (data.status !== 'live' || !player || player.status !== 'upcoming') {
+    data.bidDeadline = 0;
+    return;
+  }
+  data.bidDeadline = Date.now() + 30000;
+  state.timer = setTimeout(() => settlePlayer(code), 30000);
+}
+function settlePlayer(code) {
+  const state = rooms.get(code);
+  if (!state) return;
+  const data = state.data;
+  const player = data.players[data.active];
+  if (data.status !== 'live' || !player || player.status !== 'upcoming') return;
+  const team = data.teams.find(t => t.name === data.bidder);
+  if (team && Number.isSafeInteger(data.currentBidLakh) && data.currentBidLakh > 0 && data.currentBidLakh <= data.budgetLakh - team.spentLakh) {
+    player.status = 'sold';
+    player.boughtBy = team.name;
+    player.priceLakh = data.currentBidLakh;
+    team.spentLakh += data.currentBidLakh;
+    team.squad.push(player.name);
+    addRoomHistory(data, player.name + ' sold to ' + team.name + ' for ₹' + (data.currentBidLakh / 100).toFixed(2) + ' Cr');
+  } else {
+    player.status = 'unsold';
+    addRoomHistory(data, player.name + ' went unsold');
+  }
+  data.active = data.players.findIndex(p => p.status === 'upcoming');
+  data.currentBidLakh = 0;
+  data.bidder = null;
+  state.revision++;
+  startAuctionClock(code);
+  broadcast(code);
+}
 
 wss.on('connection', ws => {
   ws.roomCode = null;
@@ -44,7 +85,8 @@ wss.on('connection', ws => {
       const room = msg.room;
       if (!room || !/^[A-Z0-9]{6}$/.test(room.code) || rooms.has(room.code)) return error(ws, 'That room code is already in use. Try creating the room again.');
       if (!room.host || !Number.isSafeInteger(room.budgetLakh) || room.budgetLakh < 25 || !Array.isArray(room.players) || !Array.isArray(room.teams)) return error(ws, 'Room setup is incomplete or the budget is invalid.');
-      rooms.set(room.code, { data: room, revision: 1, clients: new Set([ws]) });
+      room.bidDeadline = 0;
+      rooms.set(room.code, { data: room, revision: 1, clients: new Set([ws]), timer: null });
       ws.roomCode = room.code;
       ws.isHost = true;
       ws.playerName = room.host;
@@ -96,6 +138,9 @@ wss.on('connection', ws => {
         send(ws, { type: 'room', room: room.data, revision: room.revision });
         return error(ws, 'The room just changed. Your screen has been refreshed; try again.');
       }
+      const wasLive = room.data.status === 'live';
+      const previousActive = room.data.active;
+      const previousBid = room.data.currentBidLakh;
       if (msg.room.host !== room.data.host || msg.room.budgetLakh !== room.data.budgetLakh || !Array.isArray(msg.room.players)) return error(ws, 'That room update was not accepted.');
       if (!ws.isHost) {
         const ownTeam = room.data.teams.find(t => t.name === ws.playerName);
@@ -116,6 +161,12 @@ wss.on('connection', ws => {
         if (before.length !== after.length || before.some((p, i) => p.name !== after[i]?.name || p.category !== after[i]?.category)) return error(ws, 'The player list cannot be changed after the room is created.');
         room.data = msg.room;
       }
+      if (room.data.status === 'live' && (!wasLive || room.data.active !== previousActive || room.data.currentBidLakh > previousBid)) {
+        startAuctionClock(room.data.code);
+      } else if (room.data.status !== 'live') {
+        clearTimeout(room.timer);
+        room.data.bidDeadline = 0;
+      }
       room.revision++;
       broadcast(room.data.code);
       return;
@@ -129,6 +180,7 @@ wss.on('connection', ws => {
         client.roomCode = null;
         client.isHost = false;
       }
+      clearTimeout(room.timer);
       rooms.delete(room.data.code);
     }
   });
