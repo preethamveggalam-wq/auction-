@@ -4,6 +4,8 @@ The site and live room server are in this folder. Players can join the same auct
 
 Each player gets a shared 30-second bidding clock. Every accepted bid resets the clock; when it reaches zero, the server sells the player to the highest bidder. If there were no bids, the player is marked unsold.
 
+During the auction, each participant sees only their own team's roster, spending, remaining budget, and private bid history. Other teams' roster and balance details are filtered by the server.
+
 When a player comes up for bidding, the site looks for a free-use thumbnail on English Wikipedia and links to its source page. If it cannot find a suitable image, it shows the player's initials. The search uses the player name, so use public player names in the roster.
 
 ## Put it online
